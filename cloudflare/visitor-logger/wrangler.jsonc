@@ -22,7 +22,6 @@
     }
   ],
   "vars": {
-    "RETENTION_DAYS": "30",
     "SITE_NAME": "matspoems.com"
   },
   "triggers": {

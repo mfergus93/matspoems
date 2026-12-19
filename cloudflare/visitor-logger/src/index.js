@@ -1,5 +1,6 @@
 const LOG_PATH = "/_visitor-logs";
 const AUDIT_PATH = "/_visitor-audit";
+const EXPORT_PATH = "/_visitor-export";
 const RETRO_REPORT_PATH = "/_visitor-retro-report";
 const ANALYTICS_PATH = "/_analytics";
 const MAX_RESULTS = 500;
@@ -42,11 +43,11 @@ function isScannerPath(pathname) {
 }
 
 function isPageVisit(request, url) {
-  if (request.method !== "GET" || url.pathname === LOG_PATH || url.pathname === ANALYTICS_PATH || ASSET_RE.test(url.pathname)) return false;
+  if (!["GET", "HEAD"].includes(request.method) || url.pathname === LOG_PATH || url.pathname === ANALYTICS_PATH || ASSET_RE.test(url.pathname)) return false;
   const destination = request.headers.get("Sec-Fetch-Dest") || "";
   const accept = request.headers.get("Accept") || "";
   const pagePath = url.pathname === "/" || url.pathname.endsWith("/") || url.pathname.endsWith(".html");
-  return destination === "document" || (pagePath && accept.includes("text/html"));
+  return destination === "document" || pagePath || accept.includes("text/html");
 }
 
 function parseCookies(request) {
@@ -262,6 +263,41 @@ async function readLogs(request, env, url) {
     : env.VISITOR_DB.prepare(`SELECT ${columns} FROM visits ORDER BY visited_at DESC LIMIT ?1`).bind(limit);
   const { results } = await statement.all();
   return Response.json({ count: results.length, visits: results }, { headers: { "Cache-Control": "no-store" } });
+}
+
+const EXPORT_TABLES = {
+  visits: "id",
+  security_events: "id",
+  analytics_events: "id",
+  classification_events: "id",
+  sessions: "session_id",
+  visitor_profiles: "visitor_id",
+};
+
+async function readExport(request, env, url) {
+  const headers = { "Cache-Control": "no-store" };
+  if (!isAuthorized(request, env)) return new Response("Unauthorized", { status: 401, headers });
+  if (request.method !== "GET") return new Response("Method Not Allowed", { status: 405, headers: { ...headers, Allow: "GET" } });
+  const table = url.searchParams.get("table") || "visits";
+  if (!Object.hasOwn(EXPORT_TABLES, table)) return new Response("Unknown export table", { status: 400, headers });
+  const key = EXPORT_TABLES[table];
+  const requested = Number(url.searchParams.get("limit") || MAX_RESULTS);
+  if (!Number.isSafeInteger(requested) || requested < 1) return new Response("Invalid limit", { status: 400, headers });
+  const numeric = key === "id";
+  const after = numeric ? Number(url.searchParams.get("after") || 0) : (url.searchParams.get("after") || "");
+  let through = url.searchParams.get("through");
+  if (numeric && (!Number.isSafeInteger(after) || after < 0 || (through !== null && (!Number.isSafeInteger(Number(through)) || Number(through) < 0)))) {
+    return new Response("Invalid cursor", { status: 400, headers });
+  }
+  if (through === null) {
+    const maximum = await env.VISITOR_DB.prepare(`SELECT MAX(${key}) AS last_key FROM ${table}`).first();
+    through = maximum?.last_key ?? (numeric ? 0 : "");
+  }
+  if (numeric) through = Number(through);
+  const limit = Math.min(requested, MAX_RESULTS);
+  const { results } = await env.VISITOR_DB.prepare(`SELECT * FROM ${table} WHERE ${key} > ?1 AND ${key} <= ?2 ORDER BY ${key} ASC LIMIT ?3`).bind(after, through, limit).all();
+  const next = results.length === limit ? results.at(-1)[key] : null;
+  return Response.json({ table, count: results.length, through, next_cursor: next, records: results }, { headers });
 }
 
 async function readAudit(request, env, url) {
@@ -802,6 +838,7 @@ export default {
     const siteName = env.SITE_NAME || url.hostname.replace(/^www\./, "");
     if (url.pathname === LOG_PATH) return readLogs(request, env, url);
     if (url.pathname === AUDIT_PATH) return readAudit(request, env, url);
+    if (url.pathname === EXPORT_PATH) return readExport(request, env, url);
     if (url.pathname === RETRO_REPORT_PATH) return sendHistoricReferralReport(request, env, siteName, url);
     const identity = visitorIdentity(request);
     if (url.pathname === ANALYTICS_PATH) return handleAnalytics(request, env, siteName, identity);
@@ -836,17 +873,7 @@ export default {
       const siteName = env.SITE_NAME || "matferg.com";
       await retryPendingAlerts(env, siteName);
       await sendDailyDigest(env, siteName);
-      const parsed = Number.parseInt(env.RETENTION_DAYS || "30", 10);
-      const days = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 1), 365) : 30;
-      const age = `-${days} days`;
-      await Promise.all([
-        env.VISITOR_DB.prepare(`DELETE FROM visits WHERE visited_at < strftime('%Y-%m-%dT%H:%M:%fZ','now', ?1)`).bind(age).run(),
-        env.VISITOR_DB.prepare(`DELETE FROM security_events WHERE occurred_at < strftime('%Y-%m-%dT%H:%M:%fZ','now', ?1)`).bind(age).run(),
-        env.VISITOR_DB.prepare(`DELETE FROM analytics_events WHERE occurred_at < strftime('%Y-%m-%dT%H:%M:%fZ','now', ?1)`).bind(age).run(),
-        env.VISITOR_DB.prepare(`DELETE FROM classification_events WHERE occurred_at < strftime('%Y-%m-%dT%H:%M:%fZ','now', ?1)`).bind(age).run(),
-        env.VISITOR_DB.prepare(`DELETE FROM sessions WHERE started_at < strftime('%Y-%m-%dT%H:%M:%fZ','now', ?1)`).bind(age).run(),
-        env.VISITOR_DB.prepare(`DELETE FROM visitor_profiles WHERE last_seen_at < strftime('%Y-%m-%dT%H:%M:%fZ','now', ?1)`).bind(age).run(),
-      ]);
+      // Audit evidence is retained indefinitely. Cookie expiry does not delete records.
     })());
   },
 };

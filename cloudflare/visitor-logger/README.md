@@ -7,7 +7,24 @@ high-confidence vulnerability scanners and automated tools.
 Page records include the timestamp, IP address, approximate Cloudflare
 location, path without query parameters, sanitized referrer, user agent,
 network, and classification evidence. Blocked requests are stored separately in
-`security_events`. Both tables use the configured 30-day retention period.
+`security_events`. All visit, security, session, profile, engagement, and
+classification records are retained indefinitely in D1. The scheduled job does
+not delete old records. Cookie expiry does not expire stored evidence.
+
+The authenticated `GET /_visitor-export?table=visits` endpoint exports every
+record with keyset pagination, including bots. Supported tables are `visits`,
+`security_events`, `analytics_events`, `classification_events`, `sessions`, and
+`visitor_profiles`. Follow `next_cursor` as `after` and preserve `through` from
+the first response until `next_cursor` is null. `limit` is capped at 500 per
+response, not per export. New rows above the initial high-water mark are left
+for the next export. Session and profile values can change during an export.
+
+Use `export-logs.ps1 -OutputDirectory <private-folder>` for a complete timestamped
+JSONL snapshot with row counts and SHA256 checksums. Store snapshots privately;
+they contain raw visitor data. D1 storage quotas still apply; indefinite
+retention means no application expiry, not unlimited provider capacity. Records
+already deleted by the previous retention job cannot be recreated from current
+tables; older backups must be inspected separately.
 
 Daily reporting uses a conservative session classifier. Visits are split after
 30 minutes of inactivity; single browser-looking requests remain uncertain;

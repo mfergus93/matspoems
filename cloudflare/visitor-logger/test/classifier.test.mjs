@@ -120,11 +120,6 @@ test("premature visibility claims are rejected and hidden time is capped", () =>
   assert.equal(validateEngagement("page_hidden", 999, start, Date.parse(start) + 5000).visibleSeconds, 5);
 });
 
-test("visitor profiles are included in retention cleanup", async () => {
-  const source = await readFile(new URL("../src/index.js", import.meta.url), "utf8");
-  assert.match(source, /DELETE FROM visitor_profiles WHERE last_seen_at/);
-});
-
 test("complete audit endpoint and scheduled alert retry remain wired", async () => {
   const source = await readFile(new URL("../src/index.js", import.meta.url), "utf8");
   assert.match(source, /const AUDIT_PATH = "\/_visitor-audit"/);
